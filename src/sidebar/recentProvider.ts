@@ -9,6 +9,7 @@ import * as vscode from "vscode";
 import { l10n } from "vscode";
 import { ThemeIcons } from "vscode-ext-codicons";
 import { CustomProjectLocator } from "../autodetect/abstractLocator";
+import { getGitLastActivity } from "../utils/git";
 import { isRemoteUri } from "../utils/remote";
 import { ProjectNode } from "./nodes";
 
@@ -28,6 +29,18 @@ class RecentGroupNode extends vscode.TreeItem {
 }
 
 type RecentNode = RecentGroupNode | ProjectNode;
+
+function getAddedAt(projectPath: string): number | undefined {
+    try {
+        // `.git` is created on clone/init/worktree add. Falls back to ctime where birthtime is
+        // unsupported, which drifts to "last changed" instead of "added"
+        const stat = fs.statSync(path.join(projectPath, ".git"));
+        return stat.birthtimeMs || stat.ctimeMs;
+    } catch {
+        // path no longer exists
+        return undefined;
+    }
+}
 
 export class RecentProvider implements vscode.TreeDataProvider<RecentNode> {
 
@@ -51,7 +64,8 @@ export class RecentProvider implements vscode.TreeDataProvider<RecentNode> {
 
         const groups = [
             new RecentGroupNode(l10n.t("Recently Opened"), ThemeIcons.history, await this.getRecentlyOpened()),
-            new RecentGroupNode(l10n.t("Recently Added Git Repositories"), ThemeIcons.repo, this.getRecentlyAddedGitRepositories()),
+            new RecentGroupNode(l10n.t("Recently Active Git Repositories"), ThemeIcons.git_commit, this.getRecentGitRepositories(getGitLastActivity)),
+            new RecentGroupNode(l10n.t("Recently Added Git Repositories"), ThemeIcons.repo, this.getRecentGitRepositories(getAddedAt)),
         ];
         return groups.filter(group => group.children.length > 0);
     }
@@ -89,24 +103,20 @@ export class RecentProvider implements vscode.TreeDataProvider<RecentNode> {
         return nodes;
     }
 
-    private getRecentlyAddedGitRepositories(): ProjectNode[] {
-        const repositories: { name: string; path: string; icon: string; addedAt: number }[] = [];
+    private getRecentGitRepositories(timeOf: (projectPath: string) => number | undefined): ProjectNode[] {
+        const repositories: { name: string; path: string; icon: string; time: number }[] = [];
         for (const project of this.gitLocator.getProjectList()) {
-            try {
-                // `.git` is created on clone/init/worktree add. Falls back to ctime where birthtime is
-                // unsupported, which drifts to "last changed" instead of "added"
-                const stat = fs.statSync(path.join(project.fullPath, ".git"));
-                repositories.push({ name: project.name, path: project.fullPath, icon: project.icon, addedAt: stat.birthtimeMs || stat.ctimeMs });
-            } catch {
-                // path no longer exists
+            const time = timeOf(project.fullPath);
+            if (time !== undefined) {
+                repositories.push({ name: project.name, path: project.fullPath, icon: project.icon, time });
             }
         }
 
         return repositories
-            .sort((a, b) => b.addedAt - a.addedAt)
+            .sort((a, b) => b.time - a.time)
             .slice(0, MAX_ITEMS)
             .map(repository => this.createNode(repository.name, repository.path, repository.icon,
-                new Date(repository.addedAt).toLocaleDateString(vscode.env.language)));
+                new Date(repository.time).toLocaleDateString(vscode.env.language)));
     }
 
     private createNode(name: string, projectPath: string, icon: string, detail?: string): ProjectNode {

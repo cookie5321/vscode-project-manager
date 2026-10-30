@@ -7,7 +7,7 @@ import fs = require("fs");
 import path = require("path");
 import os = require("os");
 import * as assert from "assert";
-import { getGitBranch, getGitWorktreeMainPath } from "../../utils/git";
+import { getGitBranch, getGitLastActivity, getGitWorktreeMainPath } from "../../utils/git";
 
 suite("getGitBranch", () => {
     test("returns undefined for non-git directory", () => {
@@ -217,5 +217,44 @@ suite("getGitWorktreeMainPath", () => {
 
     test("returns undefined for non-git directory", () => withRepos(root => {
         assert.strictEqual(getGitWorktreeMainPath(root), undefined);
+    }));
+});
+
+suite("getGitLastActivity", () => {
+    const entry = (seconds: number, message?: string) =>
+        `${"0".repeat(40)} ${"1".repeat(40)} Some One <some@one.dev> ${seconds} +0900${message ? `\t${message}` : ""}\n`;
+
+    function withRepo(fn: (root: string) => void) {
+        const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "git-test-activity-")));
+        try {
+            fn(root);
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true });
+        }
+    }
+
+    test("returns the time of the last reflog entry", () => withRepo(root => {
+        fs.mkdirSync(path.join(root, ".git", "logs"), { recursive: true });
+        // longer than the tail that is read
+        const reflog = Array.from({ length: 100 }, (_, index) => entry(1700000000 + index, `commit: change ${index} 1800000000 +0000`)).join("");
+        fs.writeFileSync(path.join(root, ".git", "logs", "HEAD"), reflog);
+
+        assert.strictEqual(getGitLastActivity(root), 1700000099000);
+    }));
+
+    test("follows the gitdir of a worktree, whose first entry has no message", () => withRepo(root => {
+        const gitDir = path.join(root, "main", ".git", "worktrees", "wt");
+        fs.mkdirSync(path.join(gitDir, "logs"), { recursive: true });
+        fs.writeFileSync(path.join(gitDir, "logs", "HEAD"), entry(1700000000));
+        fs.mkdirSync(path.join(root, "wt"));
+        fs.writeFileSync(path.join(root, "wt", ".git"), "gitdir: ../main/.git/worktrees/wt\n");
+
+        assert.strictEqual(getGitLastActivity(path.join(root, "wt")), 1700000000000);
+    }));
+
+    test("returns undefined without a reflog", () => withRepo(root => {
+        fs.mkdirSync(path.join(root, ".git"));
+        assert.strictEqual(getGitLastActivity(root), undefined);
+        assert.strictEqual(getGitLastActivity(path.join(root, "missing")), undefined);
     }));
 });
